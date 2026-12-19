@@ -1,0 +1,2 @@
+# capslock-alt
+alt+`
