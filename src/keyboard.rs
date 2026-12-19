@@ -1,5 +1,7 @@
 use crate::settings;
 use std::cell::Cell;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::ptr::null_mut;
 use std::sync::{LazyLock, mpsc};
 use std::thread;
@@ -9,18 +11,40 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
-// Never sleep in the hook. Queue absolute deadlines so quick taps don't
-// accumulate one full delay per press.
+// Keep the deadline chosen at each press, even if the setting changes later.
 static SEND_AT: LazyLock<mpsc::Sender<Instant>> = LazyLock::new(|| {
     let (tx, rx) = mpsc::channel::<Instant>();
     thread::spawn(move || {
-        for deadline in rx {
-            thread::sleep(deadline.saturating_duration_since(Instant::now()));
+        let mut pending = BinaryHeap::new();
+        while wait_for_next(&rx, &mut pending).is_some() {
             send_shortcut();
         }
     });
     tx
 });
+
+fn wait_for_next(
+    rx: &mpsc::Receiver<Instant>,
+    pending: &mut BinaryHeap<Reverse<Instant>>,
+) -> Option<Instant> {
+    loop {
+        let Some(&Reverse(next)) = pending.peek() else {
+            pending.push(Reverse(rx.recv().ok()?));
+            continue;
+        };
+        let now = Instant::now();
+        if next <= now {
+            pending.pop();
+            return Some(next);
+        }
+        // A shorter delay can put the next press ahead of this one.
+        match rx.recv_timeout(next - now) {
+            Ok(deadline) => pending.push(Reverse(deadline)),
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+}
 
 thread_local! {
     static CAPS_DOWN: Cell<bool> = const { Cell::new(false) };
@@ -117,6 +141,19 @@ fn send(inputs: &[INPUT]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shorter_delay_preempts_a_pending_press_without_cancelling_it() {
+        let (tx, rx) = mpsc::channel();
+        let mut pending = BinaryHeap::new();
+        let now = Instant::now();
+        let later = now + Duration::from_secs(1);
+        tx.send(later).unwrap();
+        tx.send(now).unwrap();
+
+        assert_eq!(wait_for_next(&rx, &mut pending), Some(now));
+        assert_eq!(pending.pop(), Some(Reverse(later)));
+    }
 
     fn event(key: VIRTUAL_KEY, flags: u32) -> KBDLLHOOKSTRUCT {
         KBDLLHOOKSTRUCT {
