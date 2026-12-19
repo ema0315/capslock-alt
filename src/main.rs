@@ -6,6 +6,8 @@ mod app;
 mod keyboard;
 #[cfg(windows)]
 mod settings;
+#[cfg(windows)]
+mod startup;
 
 #[cfg(windows)]
 fn main() {
