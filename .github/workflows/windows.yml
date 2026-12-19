@@ -1,0 +1,23 @@
+name: Windows
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: jdx/mise-action@v5
+      - run: mise run test
+      - run: mise run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: capslock-alt-windows-x64
+          path: target/release/capslock-alt.exe
+          if-no-files-found: error
