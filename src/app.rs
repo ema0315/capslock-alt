@@ -1,0 +1,151 @@
+use crate::{keyboard, settings};
+use std::os::windows::io::{FromRawHandle, OwnedHandle};
+use std::ptr::{null, null_mut};
+use std::sync::LazyLock;
+use windows_sys::{
+    Win32::{
+        Foundation::*,
+        System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
+        UI::{Input::KeyboardAndMouse::SetFocus, Shell::*, WindowsAndMessaging::*},
+    },
+    core::{PCWSTR, w},
+};
+
+const TRAY_MESSAGE: u32 = WM_APP + 1;
+const OPEN_SETTINGS: i32 = 10;
+const EXIT: i32 = 11;
+const DELAY_FIELD: i32 = 100;
+
+static TASKBAR_CREATED: LazyLock<u32> =
+    LazyLock::new(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) });
+
+pub fn run() {
+    unsafe {
+        let mutex = CreateMutexW(null(), 0, w!("Local\\capslock-alt"));
+        if mutex.is_null() {
+            error(null_mut(), w!("起動できませんでした。"));
+            return;
+        }
+        let already_running = GetLastError() == ERROR_ALREADY_EXISTS;
+        let _guard = OwnedHandle::from_raw_handle(mutex);
+        if already_running {
+            return;
+        }
+
+        let instance = GetModuleHandleW(null());
+        // The hidden settings dialog also owns the notification icon.
+        let hwnd = CreateDialogParamW(instance, w!("SETTINGS"), null_mut(), Some(dialog_proc), 0);
+        if hwnd.is_null() || !tray_icon(hwnd, NIM_ADD) {
+            error(null_mut(), w!("通知領域にアイコンを作成できませんでした。"));
+            return;
+        }
+
+        let hook = keyboard::install(instance);
+        if hook.is_null() {
+            error(hwnd, w!("キーボードの監視を開始できませんでした。"));
+        } else {
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                if IsDialogMessageW(hwnd, &msg) == 0 {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            UnhookWindowsHookEx(hook);
+        }
+        tray_icon(hwnd, NIM_DELETE);
+        DestroyWindow(hwnd);
+    }
+}
+
+fn tray_icon(hwnd: HWND, action: NOTIFY_ICON_MESSAGE) -> bool {
+    unsafe {
+        let mut icon = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: 1,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            uCallbackMessage: TRAY_MESSAGE,
+            hIcon: LoadIconW(GetModuleHandleW(null()), w!("APP_ICON")),
+            ..Default::default()
+        };
+        for (dest, unit) in icon.szTip.iter_mut().zip("capslock-alt".encode_utf16()) {
+            *dest = unit;
+        }
+        Shell_NotifyIconW(action, &icon) != 0
+    }
+}
+
+unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
+    unsafe {
+        match msg {
+            TRAY_MESSAGE if lp as u32 == WM_RBUTTONUP => show_menu(hwnd),
+            WM_COMMAND if wp as i32 == IDOK => save_settings(hwnd),
+            WM_COMMAND if wp as i32 == IDCANCEL => {
+                ShowWindow(hwnd, SW_HIDE);
+            }
+            WM_CLOSE => {
+                ShowWindow(hwnd, SW_HIDE);
+            }
+            _ if msg != 0 && msg == *TASKBAR_CREATED => {
+                // Explorer discarded notification icons when it restarted.
+                tray_icon(hwnd, NIM_ADD);
+            }
+            _ => return 0,
+        }
+    }
+    1
+}
+
+fn show_menu(hwnd: HWND) {
+    unsafe {
+        let menu = CreatePopupMenu();
+        AppendMenuW(menu, MF_STRING, OPEN_SETTINGS as usize, w!("設定"));
+        AppendMenuW(menu, MF_STRING, EXIT as usize, w!("終了"));
+        let mut point = POINT::default();
+        GetCursorPos(&mut point);
+        SetForegroundWindow(hwnd);
+        let command = TrackPopupMenu(
+            menu,
+            TPM_RIGHTBUTTON | TPM_RETURNCMD,
+            point.x,
+            point.y,
+            0,
+            hwnd,
+            null(),
+        );
+        DestroyMenu(menu);
+        PostMessageW(hwnd, WM_NULL, 0, 0);
+
+        match command {
+            OPEN_SETTINGS => {
+                SetDlgItemInt(hwnd, DELAY_FIELD, settings::delay_ms(), 0);
+                ShowWindow(hwnd, SW_SHOW);
+                SetForegroundWindow(hwnd);
+                SetFocus(GetDlgItem(hwnd, DELAY_FIELD));
+            }
+            EXIT => PostQuitMessage(0),
+            _ => {}
+        }
+    }
+}
+
+fn save_settings(hwnd: HWND) {
+    // Read one extra digit so an overlong value cannot be silently truncated.
+    let mut text = [0u16; 6];
+    let len = unsafe { GetDlgItemTextW(hwnd, DELAY_FIELD, text.as_mut_ptr(), text.len() as i32) }
+        as usize;
+    let Some(ms) = settings::parse_ms(&String::from_utf16_lossy(&text[..len])) else {
+        error(hwnd, w!("0 ～ 1000 の整数を入力してください。"));
+        return;
+    };
+    if settings::save(ms).is_err() {
+        error(hwnd, w!("設定を保存できませんでした。"));
+        return;
+    }
+    unsafe { ShowWindow(hwnd, SW_HIDE) };
+}
+
+fn error(hwnd: HWND, message: PCWSTR) {
+    unsafe { MessageBoxW(hwnd, message, w!("capslock-alt"), MB_OK | MB_ICONERROR) };
+}

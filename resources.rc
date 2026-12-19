@@ -1,0 +1,17 @@
+#pragma code_page(65001)
+#include <windows.h>
+
+APP_ICON ICON "capslock.ico"
+
+SETTINGS DIALOGEX 0, 0, 215, 88
+STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "capslock-alt の設定"
+FONT 9, "Yu Gothic UI"
+BEGIN
+    LTEXT "CapsLock を押してから Alt + ` を送るまでの時間", -1, 10, 9, 195, 11
+    EDITTEXT 100, 10, 26, 45, 15, ES_NUMBER | ES_RIGHT | WS_TABSTOP
+    LTEXT "ミリ秒（0 ～ 1000）", -1, 61, 28, 141, 12
+    LTEXT "初期値は 17 ミリ秒（60 fps で約 1 フレーム）です。", -1, 10, 46, 198, 11
+    DEFPUSHBUTTON "保存", IDOK, 95, 65, 50, 15
+    PUSHBUTTON "キャンセル", IDCANCEL, 150, 65, 55, 15
+END

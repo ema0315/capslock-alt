@@ -1,0 +1,64 @@
+use std::cell::Cell;
+use std::io;
+use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+
+const KEY: &str = r"Software\capslock-alt";
+const VALUE: &str = "DelayMs";
+const DEFAULT_MS: u32 = 17;
+const MAX_MS: u32 = 1000;
+
+// Both the dialog and the low-level hook run on the message loop thread.
+thread_local! {
+    static DELAY_MS: Cell<u32> = Cell::new(load());
+}
+
+pub fn delay_ms() -> u32 {
+    DELAY_MS.get()
+}
+
+fn load() -> u32 {
+    RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(KEY)
+        .and_then(|key| key.get_value::<u32, _>(VALUE))
+        .ok()
+        .filter(|&ms| ms <= MAX_MS)
+        .unwrap_or(DEFAULT_MS)
+}
+
+pub fn parse_ms(text: &str) -> Option<u32> {
+    if text.len() > 4 || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<u32>().ok().filter(|&ms| ms <= MAX_MS)
+}
+
+pub fn save(ms: u32) -> io::Result<()> {
+    let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(KEY)?;
+    key.set_value(VALUE, &ms)?;
+    DELAY_MS.set(ms);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_only_delays_in_range() {
+        assert_eq!(parse_ms("0"), Some(0));
+        assert_eq!(parse_ms("17"), Some(17));
+        assert_eq!(parse_ms("1000"), Some(1000));
+        for invalid in [
+            "",
+            "-1",
+            "1.5",
+            "17ms",
+            "+10",
+            "000012345",
+            "1001",
+            "4294967296",
+        ] {
+            assert_eq!(parse_ms(invalid), None);
+        }
+    }
+}

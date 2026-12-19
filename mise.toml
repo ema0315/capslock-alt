@@ -1,0 +1,15 @@
+[tools]
+rust = "1.93.1"
+
+[tasks.build]
+description = "Build the release executable"
+run = "cargo build --release --locked"
+
+[tasks.start]
+description = "Start capslock-alt in the Windows notification area"
+depends = ["build"]
+run = 'powershell.exe -NoProfile -NonInteractive -Command "Start-Process -FilePath ./target/release/capslock-alt.exe"'
+
+[tasks.test]
+description = "Run the Windows unit tests"
+run = "cargo test --locked"
