@@ -1,4 +1,4 @@
-use crate::{keyboard, settings};
+use crate::{keyboard, settings, startup};
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
 use std::sync::LazyLock;
@@ -6,7 +6,12 @@ use windows_sys::{
     Win32::{
         Foundation::*,
         System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
-        UI::{Input::KeyboardAndMouse::SetFocus, Shell::*, WindowsAndMessaging::*},
+        UI::{
+            Controls::{BST_CHECKED, BST_UNCHECKED, CheckDlgButton, IsDlgButtonChecked},
+            Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled, SetFocus},
+            Shell::*,
+            WindowsAndMessaging::*,
+        },
     },
     core::{PCWSTR, w},
 };
@@ -15,6 +20,7 @@ const TRAY_MESSAGE: u32 = WM_APP + 1;
 const OPEN_SETTINGS: i32 = 10;
 const EXIT: i32 = 11;
 const DELAY_FIELD: i32 = 100;
+const STARTUP_CHECK: i32 = 101;
 
 static TASKBAR_CREATED: LazyLock<u32> =
     LazyLock::new(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) });
@@ -120,9 +126,25 @@ fn show_menu(hwnd: HWND) {
         match command {
             OPEN_SETTINGS => {
                 SetDlgItemInt(hwnd, DELAY_FIELD, settings::delay_ms(), 0);
+                let startup = startup::registered();
+                EnableWindow(GetDlgItem(hwnd, STARTUP_CHECK), startup.is_ok().into());
+                let state = if matches!(startup, Ok(true)) {
+                    BST_CHECKED
+                } else {
+                    BST_UNCHECKED
+                };
+                CheckDlgButton(hwnd, STARTUP_CHECK, state);
                 ShowWindow(hwnd, SW_SHOW);
                 SetForegroundWindow(hwnd);
                 SetFocus(GetDlgItem(hwnd, DELAY_FIELD));
+                if startup.is_err() {
+                    error(
+                        hwnd,
+                        w!(
+                            "スタートアップの登録状態を確認できませんでした。待ち時間のみ変更できます。"
+                        ),
+                    );
+                }
             }
             EXIT => PostQuitMessage(0),
             _ => {}
@@ -140,8 +162,22 @@ fn save_settings(hwnd: HWND) {
         return;
     };
     if settings::save(ms).is_err() {
-        error(hwnd, w!("設定を保存できませんでした。"));
+        error(hwnd, w!("待ち時間を保存できませんでした。"));
         return;
+    }
+    if unsafe { IsWindowEnabled(GetDlgItem(hwnd, STARTUP_CHECK)) } != 0 {
+        let checked = unsafe { IsDlgButtonChecked(hwnd, STARTUP_CHECK) } == BST_CHECKED;
+        if let Err(e) = startup::set_registered(checked) {
+            let message = if e.kind() == std::io::ErrorKind::InvalidInput {
+                w!(
+                    "待ち時間を保存しました。自動起動には、実行ファイルを短いパスに移してから再度登録してください。"
+                )
+            } else {
+                w!("待ち時間を保存しましたが、スタートアップの登録を変更できませんでした。")
+            };
+            error(hwnd, message);
+            return;
+        }
     }
     unsafe { ShowWindow(hwnd, SW_HIDE) };
 }
