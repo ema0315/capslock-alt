@@ -1,6 +1,6 @@
 # capslock-alt
 
-Windows の通知領域に常駐し、CapsLock を押すと、指定時間後に <kbd>Alt</kbd> + <kbd>`</kbd> を送ります。初期値は **17 ミリ秒**（60 fps で約 1 フレーム）です。
+Windows の通知領域に常駐し、CapsLock を押すと、指定時間後に <kbd>Alt</kbd> + <kbd>`</kbd> を送ります。初期値は **10 ミリ秒** です。更新前に保存した待ち時間はそのまま使えます。
 
 ## 起動
 
