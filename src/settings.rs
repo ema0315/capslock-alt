@@ -4,7 +4,7 @@ use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
 const KEY: &str = r"Software\capslock-alt";
 const VALUE: &str = "DelayMs";
-const DEFAULT_MS: u32 = 17;
+const DEFAULT_MS: u32 = 10;
 const MAX_MS: u32 = 1000;
 
 // Both the dialog and the low-level hook run on the message loop thread.
@@ -17,12 +17,15 @@ pub fn delay_ms() -> u32 {
 }
 
 fn load() -> u32 {
-    RegKey::predef(HKEY_CURRENT_USER)
+    let saved = RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey(KEY)
         .and_then(|key| key.get_value::<u32, _>(VALUE))
-        .ok()
-        .filter(|&ms| ms <= MAX_MS)
-        .unwrap_or(DEFAULT_MS)
+        .ok();
+    effective_delay(saved)
+}
+
+fn effective_delay(saved: Option<u32>) -> u32 {
+    saved.filter(|&ms| ms <= MAX_MS).unwrap_or(DEFAULT_MS)
 }
 
 pub fn parse_ms(text: &str) -> Option<u32> {
@@ -42,6 +45,14 @@ pub fn save(ms: u32) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn defaults_to_ten_ms_without_overriding_saved_delays() {
+        assert_eq!(effective_delay(None), 10);
+        assert_eq!(effective_delay(Some(1001)), 10);
+        assert_eq!(effective_delay(Some(0)), 0);
+        assert_eq!(effective_delay(Some(17)), 17);
+    }
 
     #[test]
     fn accepts_only_delays_in_range() {
