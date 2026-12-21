@@ -21,6 +21,7 @@ const OPEN_SETTINGS: i32 = 10;
 const EXIT: i32 = 11;
 const DELAY_FIELD: i32 = 100;
 const STARTUP_CHECK: i32 = 101;
+const ENABLED_CHECK: i32 = 102;
 
 static TASKBAR_CREATED: LazyLock<u32> =
     LazyLock::new(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) });
@@ -46,8 +47,7 @@ pub fn run() {
             return;
         }
 
-        let hook = keyboard::install(instance);
-        if hook.is_null() {
+        if keyboard::set_enabled(settings::enabled_on_start()).is_err() {
             error(hwnd, w!("キーボードの監視を開始できませんでした。"));
         } else {
             let mut msg = MSG::default();
@@ -57,7 +57,7 @@ pub fn run() {
                     DispatchMessageW(&msg);
                 }
             }
-            UnhookWindowsHookEx(hook);
+            let _ = keyboard::set_enabled(false);
         }
         tray_icon(hwnd, NIM_DELETE);
         DestroyWindow(hwnd);
@@ -125,6 +125,12 @@ fn show_menu(hwnd: HWND) {
 
         match command {
             OPEN_SETTINGS => {
+                let enabled = if keyboard::is_enabled() {
+                    BST_CHECKED
+                } else {
+                    BST_UNCHECKED
+                };
+                CheckDlgButton(hwnd, ENABLED_CHECK, enabled);
                 SetDlgItemInt(hwnd, DELAY_FIELD, settings::delay_ms(), 0);
                 let startup = startup::registered();
                 EnableWindow(GetDlgItem(hwnd, STARTUP_CHECK), startup.is_ok().into());
@@ -141,7 +147,7 @@ fn show_menu(hwnd: HWND) {
                     error(
                         hwnd,
                         w!(
-                            "スタートアップの登録状態を確認できませんでした。待ち時間のみ変更できます。"
+                            "スタートアップの登録状態を確認できませんでした。CapsLock の設定のみ変更できます。"
                         ),
                     );
                 }
@@ -161,8 +167,15 @@ fn save_settings(hwnd: HWND) {
         error(hwnd, w!("0 ～ 1000 の整数を入力してください。"));
         return;
     };
-    if settings::save(ms).is_err() {
-        error(hwnd, w!("待ち時間を保存できませんでした。"));
+    let enabled = unsafe { IsDlgButtonChecked(hwnd, ENABLED_CHECK) } == BST_CHECKED;
+    let was_enabled = keyboard::is_enabled();
+    if keyboard::set_enabled(enabled).is_err() {
+        error(hwnd, w!("CapsLock の変換を切り替えられませんでした。"));
+        return;
+    }
+    if settings::save(ms, enabled).is_err() {
+        let _ = keyboard::set_enabled(was_enabled);
+        error(hwnd, w!("CapsLock の設定を保存できませんでした。"));
         return;
     }
     if unsafe { IsWindowEnabled(GetDlgItem(hwnd, STARTUP_CHECK)) } != 0 {
@@ -170,10 +183,10 @@ fn save_settings(hwnd: HWND) {
         if let Err(e) = startup::set_registered(checked) {
             let message = if e.kind() == std::io::ErrorKind::InvalidInput {
                 w!(
-                    "待ち時間を保存しました。自動起動には、実行ファイルを短いパスに移してから再度登録してください。"
+                    "CapsLock の設定を保存しました。自動起動には、実行ファイルを短いパスに移してから再度登録してください。"
                 )
             } else {
-                w!("待ち時間を保存しましたが、スタートアップの登録を変更できませんでした。")
+                w!("CapsLock の設定を保存しましたが、スタートアップの登録を変更できませんでした。")
             };
             error(hwnd, message);
             return;

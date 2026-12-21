@@ -1,27 +1,70 @@
 use crate::settings;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
-use std::ptr::null_mut;
-use std::sync::{LazyLock, mpsc};
+use std::io;
+use std::ptr::{null, null_mut};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::{
-    Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM},
+    Foundation::{LPARAM, LRESULT, WPARAM},
+    System::LibraryLoader::GetModuleHandleW,
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
-// Keep the deadline chosen at each press, even if the setting changes later.
-static SEND_AT: LazyLock<mpsc::Sender<Instant>> = LazyLock::new(|| {
-    let (tx, rx) = mpsc::channel::<Instant>();
-    thread::spawn(move || {
+struct Remapper {
+    hook: HHOOK,
+    pressed: Cell<bool>,
+    send_at: mpsc::Sender<Instant>,
+}
+
+// Windows delivers low-level hook callbacks on the installing thread.
+thread_local! {
+    static ACTIVE: RefCell<Option<Remapper>> = const { RefCell::new(None) };
+}
+
+pub fn is_enabled() -> bool {
+    ACTIVE.with_borrow(Option::is_some)
+}
+
+pub fn set_enabled(enabled: bool) -> io::Result<()> {
+    if !enabled {
+        let Some(active) = ACTIVE.take() else {
+            return Ok(());
+        };
+        if unsafe { UnhookWindowsHookEx(active.hook) } == 0 {
+            let error = io::Error::last_os_error();
+            ACTIVE.set(Some(active));
+            return Err(error);
+        }
+        // Dropping the only sender cancels this session's pending shortcuts.
+        return Ok(());
+    }
+    if is_enabled() {
+        return Ok(());
+    }
+
+    settings::delay_ms(); // Read the registry before installing the hook.
+    let (tx, rx) = mpsc::channel();
+    thread::Builder::new().spawn(move || {
         let mut pending = BinaryHeap::new();
         while wait_for_next(&rx, &mut pending).is_some() {
             send_shortcut();
         }
-    });
-    tx
-});
+    })?;
+    let handle =
+        unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), GetModuleHandleW(null()), 0) };
+    if handle.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    ACTIVE.set(Some(Remapper {
+        hook: handle,
+        pressed: Cell::new(false),
+        send_at: tx,
+    }));
+    Ok(())
+}
 
 fn wait_for_next(
     rx: &mpsc::Receiver<Instant>,
@@ -32,28 +75,13 @@ fn wait_for_next(
             pending.push(Reverse(rx.recv().ok()?));
             continue;
         };
-        let now = Instant::now();
-        if next <= now {
-            pending.pop();
-            return Some(next);
-        }
-        // A shorter delay can put the next press ahead of this one.
-        match rx.recv_timeout(next - now) {
+        // Even for a due shortcut, check for disconnection before sending.
+        match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
             Ok(deadline) => pending.push(Reverse(deadline)),
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Timeout) => return pending.pop().map(|Reverse(t)| t),
             Err(mpsc::RecvTimeoutError::Disconnected) => return None,
         }
     }
-}
-
-thread_local! {
-    static CAPS_DOWN: Cell<bool> = const { Cell::new(false) };
-}
-
-pub fn install(instance: HINSTANCE) -> HHOOK {
-    LazyLock::force(&SEND_AT);
-    settings::delay_ms(); // Read the registry before installing the hook.
-    unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), instance, 0) }
 }
 
 #[derive(Debug, PartialEq)]
@@ -80,15 +108,19 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
     if code == HC_ACTION as i32 {
         // WH_KEYBOARD_LL guarantees a valid KBDLLHOOKSTRUCT for HC_ACTION.
         let event = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
-        match CAPS_DOWN.with(|pressed| classify(event, pressed)) {
-            Action::Schedule => {
-                let delay = Duration::from_millis(settings::delay_ms().into());
-                if SEND_AT.send(Instant::now() + delay).is_ok() {
-                    return 1;
+        let suppress = ACTIVE.with_borrow(|active| {
+            let Some(active) = active else { return false };
+            match classify(event, &active.pressed) {
+                Action::Schedule => {
+                    let delay = Duration::from_millis(settings::delay_ms().into());
+                    active.send_at.send(Instant::now() + delay).is_ok()
                 }
+                Action::Suppress => true,
+                Action::Pass => false,
             }
-            Action::Suppress => return 1,
-            Action::Pass => {}
+        });
+        if suppress {
+            return 1;
         }
     }
     unsafe { CallNextHookEx(null_mut(), code, wparam, lparam) }
@@ -141,6 +173,15 @@ fn send(inputs: &[INPUT]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disabling_cancels_queued_shortcuts_even_if_already_due() {
+        let (tx, rx) = mpsc::channel();
+        let mut pending = BinaryHeap::from([Reverse(Instant::now())]);
+        tx.send(Instant::now() + Duration::from_secs(1)).unwrap();
+        drop(tx);
+        assert_eq!(wait_for_next(&rx, &mut pending), None);
+    }
 
     #[test]
     fn shorter_delay_preempts_a_pending_press_without_cancelling_it() {

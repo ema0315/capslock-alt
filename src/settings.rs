@@ -3,25 +3,29 @@ use std::io;
 use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
 const KEY: &str = r"Software\capslock-alt";
-const VALUE: &str = "DelayMs";
+const DELAY_VALUE: &str = "DelayMs";
+const ENABLED_VALUE: &str = "Enabled";
 const DEFAULT_MS: u32 = 10;
 const MAX_MS: u32 = 1000;
 
 // Both the dialog and the low-level hook run on the message loop thread.
 thread_local! {
-    static DELAY_MS: Cell<u32> = Cell::new(load());
+    static DELAY_MS: Cell<u32> = Cell::new(effective_delay(read(DELAY_VALUE)));
 }
 
 pub fn delay_ms() -> u32 {
     DELAY_MS.get()
 }
 
-fn load() -> u32 {
-    let saved = RegKey::predef(HKEY_CURRENT_USER)
+pub fn enabled_on_start() -> bool {
+    read(ENABLED_VALUE) != Some(0)
+}
+
+fn read(name: &str) -> Option<u32> {
+    RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey(KEY)
-        .and_then(|key| key.get_value::<u32, _>(VALUE))
-        .ok();
-    effective_delay(saved)
+        .and_then(|key| key.get_value(name))
+        .ok()
 }
 
 fn effective_delay(saved: Option<u32>) -> u32 {
@@ -35,9 +39,10 @@ pub fn parse_ms(text: &str) -> Option<u32> {
     text.parse::<u32>().ok().filter(|&ms| ms <= MAX_MS)
 }
 
-pub fn save(ms: u32) -> io::Result<()> {
+pub fn save(ms: u32, enabled: bool) -> io::Result<()> {
     let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(KEY)?;
-    key.set_value(VALUE, &ms)?;
+    key.set_value(DELAY_VALUE, &ms)?;
+    key.set_value(ENABLED_VALUE, &u32::from(enabled))?;
     DELAY_MS.set(ms);
     Ok(())
 }
