@@ -4,16 +4,18 @@
 1 RT_MANIFEST "capslock-alt.manifest"
 APP_ICON ICON "capslock.ico"
 
-SETTINGS DIALOGEX 0, 0, 215, 108
+SETTINGS DIALOGEX 0, 0, 215, 123
 STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "capslock-alt の設定"
 FONT 9, "Yu Gothic UI"
 BEGIN
-    LTEXT "CapsLock を押してから Alt + ` を送るまでの時間", -1, 10, 9, 195, 11
-    EDITTEXT 100, 10, 26, 45, 15, ES_NUMBER | ES_RIGHT | WS_TABSTOP
-    LTEXT "ミリ秒（0 ～ 1000）", -1, 61, 28, 141, 12
-    LTEXT "初期値は 10 ミリ秒です。", -1, 10, 46, 198, 11
-    AUTOCHECKBOX "Windows へのサインイン時に自動起動する", 101, 10, 64, 195, 12, WS_TABSTOP
-    DEFPUSHBUTTON "保存", IDOK, 95, 85, 50, 15
-    PUSHBUTTON "キャンセル", IDCANCEL, 150, 85, 55, 15
+    AUTOCHECKBOX "CapsLock を Alt + ` に変換する", 102, 10, 9, 195, 12, WS_TABSTOP
+    LTEXT "オフにすると通常の CapsLock が使えます。", -1, 21, 24, 184, 11
+    LTEXT "待ち時間", -1, 10, 45, 41, 12
+    EDITTEXT 100, 51, 42, 43, 15, ES_NUMBER | ES_RIGHT | WS_TABSTOP
+    LTEXT "ミリ秒（0 ～ 1000）", -1, 100, 45, 105, 12
+    LTEXT "初期値は 10 ミリ秒です。", -1, 51, 60, 154, 11
+    AUTOCHECKBOX "Windows へのサインイン時に自動起動する", 101, 10, 79, 195, 12, WS_TABSTOP
+    DEFPUSHBUTTON "保存", IDOK, 95, 100, 50, 15
+    PUSHBUTTON "キャンセル", IDCANCEL, 150, 100, 55, 15
 END
